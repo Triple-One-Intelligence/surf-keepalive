@@ -17,7 +17,10 @@
 #   ENV_FILE=/etc/surf-keepalive.env ./check.sh
 #
 # Suggested cron entry:
-#   * * * * * /opt/surf-keepalive/check.sh >> /var/log/surf-keepalive.log 2>&1
+#   * * * * * /opt/surf-keepalive/keepalive-sh/check.sh >> /var/log/surf-keepalive.log 2>&1
+#
+# The status endpoint this script polls is implemented by ../server-php/status.php
+# (see the repo root README for the JSON contract).
 
 set -u
 export TZ="${TZ:-Europe/Amsterdam}"

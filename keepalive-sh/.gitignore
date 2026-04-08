@@ -1,0 +1,4 @@
+.env
+discord_users.json
+state/
+*.log

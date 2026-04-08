@@ -1,127 +1,103 @@
 # surf-keepalive
 
-A small, generic watchdog for a [SURF Research Cloud](https://www.surf.nl/en/services/surf-research-cloud)
-workspace. It polls a status endpoint once a minute, posts Discord notifications when reservations start,
-end, or are about to expire, and pauses the workspace through the SURF API after a configurable number
-of consecutive "not alive" checks — saving credits when nobody is actually using the machine.
+A small two-part toolkit for keeping a [SURF Research Cloud](https://www.surf.nl/en/services/surf-research-cloud)
+workspace online only when somebody is actually using it — and pausing it (saving credits) the
+moment nobody is.
 
-This is the cleaned-up, generalised version of an internal script. **No secrets, hostnames, user names
-or Discord IDs are hardcoded** — everything lives in `.env` and an optional Discord-user mapping file.
+```
+                                +--------------------+
+                                |   server-php/      |
+   user --browser-->            |   surf_dashboard   |
+                                |   reservation API  |
+                                |   status.php (json)|
+                                +---------^----------+
+                                          |
+                                       polls /status.php
+                                          |
+                                +---------+----------+
+                                |   keepalive-sh/    |    Discord
+                                |   check.sh (cron)  |---->  notifications
+                                |                    |
+                                +---------+----------+
+                                          | pause when nobody is left
+                                          v
+                                  SURF Research Cloud API
+```
 
-## Features
+The two components can be deployed independently:
 
-- Multi-reservation aware (notifies only the relevant user per event).
-- "Reservation started", "Reservation ended", "Low time warning" and "Server pausing" Discord embeds.
-- Optional Discord user-ID mapping so notifications turn into real pings instead of plain names.
-- Auto-pause through the SURF Research Cloud API after `FAIL_THRESHOLD` consecutive `alive:false` checks.
-- Persistent state in a single JSON file — survives restarts of the cron/systemd unit.
-- Pure bash + `curl` + `jq`. No runtime, no package manager, no daemons.
+| Component | What it is | Where it runs |
+| --- | --- | --- |
+| **[`server-php/`](./server-php)** | A small PHP web app: dashboard for reserving the workspace, JSON API, and a public `status.php` endpoint that exposes the current reservation as JSON. | A regular PHP+MySQL host. |
+| **[`keepalive-sh/`](./keepalive-sh)** | A pure-bash watchdog that polls `status.php` every minute, sends Discord notifications when reservations start / end / run low, and pauses the workspace via the SURF API after `FAIL_THRESHOLD` consecutive `alive:false` checks. | Anywhere with `bash`, `curl`, `jq` and outbound HTTPS — a cheap VPS, a Pi, a free tier instance. |
 
-## Requirements
+Both components are fully generic — **no domains, credentials, Discord webhooks, user names or
+workspace UUIDs are hardcoded.** Everything goes through example config files (`config.example.php`
+and `.env.example`).
 
-- bash 4+
-- `curl`
-- `jq`
+## Why split it?
+
+The PHP side knows *who is using the workspace and until when*. The bash side actually has the
+SURF API token and the authority to pause. Splitting the two means:
+
+- The pause-the-workspace logic keeps running even when the PHP host is down.
+- The PHP host doesn't need outbound credentials to the SURF API beyond what the dashboard uses.
+- You can deploy `keepalive-sh` next to the workspace network, and `server-php` wherever your
+  users already log in.
+
+## Quick start
+
+1. **PHP side** — see [`server-php/README.md`](./server-php/README.md). Configure DB + SURF token,
+   import the schema, sign in, make sure `https://your-host/status.php` returns JSON.
+2. **Bash side** — see [`keepalive-sh/`](./keepalive-sh) (`.env.example` + the inline header in
+   `check.sh`). Point `STATUS_URL` at the PHP host's `status.php`, fill in the SURF token and
+   workspace UUID, and run it from cron once a minute.
+
+## Repository layout
+
+```
+.
+├── README.md
+├── keepalive-sh/        # bash watchdog (poll status.php, ping Discord, pause via SURF API)
+│   ├── check.sh
+│   ├── .env.example
+│   └── discord_users.example.json
+└── server-php/          # PHP web app (dashboard + reservations + status.php)
+    ├── api_surf.php
+    ├── auth.php
+    ├── config.example.php
+    ├── login.php
+    ├── logout.php
+    ├── status.php
+    ├── style.css
+    ├── surf_dashboard.php
+    ├── surf_token.php
+    ├── README.md
+    └── sql/schema.sql
+```
 
 ## Status endpoint contract
 
-The script expects `STATUS_URL` to return JSON of this shape:
+The contract between the two halves is exactly this JSON shape, returned by `server-php/status.php`
+and consumed by `keepalive-sh/check.sh`:
 
 ```json
 {
   "alive": true,
-  "message": "optional human-readable status",
   "reservations": [
     {
       "reserved_by": "Alice Example",
-      "end_time": "2025-01-01T15:00:00Z",
+      "end_time": "2025-01-01T15:00:00+01:00",
       "remaining_minutes": 42
     }
   ]
 }
 ```
 
-When `alive` is `false`, no `reservations` array is needed; `message` is logged.
-
-You can implement this endpoint however you like. A typical setup wraps the SURF Research Cloud
-reservations API behind a small PHP/Python script that also tracks "currently reserved by whom" in
-a database.
-
-## Setup
-
-```bash
-git clone <this repo> surf-keepalive
-cd surf-keepalive
-cp .env.example .env
-$EDITOR .env                       # fill in URLs, tokens, workspace ID
-cp discord_users.example.json discord_users.json   # optional
-$EDITOR discord_users.json         # map names → Discord user IDs (optional)
-chmod +x check.sh
-./check.sh                         # one-shot test
-```
-
-Then schedule it. Cron:
-
-```cron
-* * * * * /opt/surf-keepalive/check.sh >> /var/log/surf-keepalive.log 2>&1
-```
-
-Or as a systemd timer (`/etc/systemd/system/surf-keepalive.service` + `.timer`):
-
-```ini
-[Unit]
-Description=SURF Research Cloud keep-alive watchdog
-
-[Service]
-Type=oneshot
-Environment=ENV_FILE=/etc/surf-keepalive.env
-ExecStart=/opt/surf-keepalive/check.sh
-```
-
-```ini
-[Unit]
-Description=Run surf-keepalive every minute
-
-[Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
-
-[Install]
-WantedBy=timers.target
-```
-
-## Configuration
-
-All configuration lives in `.env`. See `.env.example` for the full list and inline comments.
-The most important variables:
-
-| Variable               | Description                                                                  |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `STATUS_URL`           | Endpoint returning the JSON described above.                                 |
-| `DISCORD_WEBHOOK`      | Discord webhook URL for notifications.                                       |
-| `SURF_API_BASE`        | Base URL of the SURF Research Cloud workspace API.                           |
-| `SURF_API_TOKEN`       | API token used to call the pause endpoint.                                   |
-| `SURF_WORKSPACE_ID`    | UUID of the workspace to manage.                                             |
-| `LOW_TIME_THRESHOLD`   | Minutes-remaining at which a low-time warning fires (once per reservation).  |
-| `FAIL_THRESHOLD`       | Consecutive `alive:false` checks before the workspace is paused.             |
-| `DISCORD_USER_MAP_FILE`| Optional JSON file mapping `reserved_by` names to Discord user IDs.         |
-| `DASHBOARD_URL`        | Optional URL added as a button to every Discord embed.                       |
-| `STATE_DIR`            | Where `state.json` and `fail_count` are kept (created if missing).           |
-
-## State files
-
-- `state/state.json` — per-user warning state, e.g. `{"users":{"Alice":{"low_time_warned":true}}}`.
-- `state/fail_count` — consecutive `alive:false` counter, reset to `0` on a successful check.
-
-Both are recreated automatically if deleted.
-
-## Security notes
-
-- `.env` and `discord_users.json` should never be committed. A `.gitignore` is included.
-- The SURF API token grants full control over the workspace — store `.env` with `chmod 600`.
-- The script does **not** attempt any retries or back-off on Discord/SURF API failures by design;
-  cron will simply try again on the next tick.
+When `alive` is `false`, no reservations are required. You can implement your own status endpoint
+in any language as long as it produces this shape — the bash watchdog has no other dependency on
+the PHP side.
 
 ## License
 
-MIT.
+MIT for both components.

@@ -1,4 +1,12 @@
-.env
-discord_users.json
-state/
-*.log
+# Per-component ignores
+keepalive-sh/.env
+keepalive-sh/discord_users.json
+keepalive-sh/state/
+keepalive-sh/*.log
+
+server-php/config.php
+server-php/*.log
+
+# Editor / OS junk
+*.swp
+.DS_Store
